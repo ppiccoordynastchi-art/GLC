@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QR Attendance Scanner</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/jsqr/dist/jsQR.js"></script>
+
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+    video {
+      width: 100%;
+      max-width: 400px;
+      border: 2px solid #000;
+      border-radius: 10px;
+    }
+    canvas {
+      display: none;
+    }
+    #status {
+      font-size: 18px;
+      font-weight: bold;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+
+<body>
+
+<h3>QR Attendance Scanner</h3>
+
+<select id="version">
+  <option value="1">Scanner v1 (No Dedupe)</option>
+  <option value="2">Scanner v2 (With Dedupe)</option>
+</select>
+
+<br><br>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+
+<p id="status">Waiting for QR...</p>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const status = document.getElementById("status");
+
+let scanningLocked = false;
+let scannedQRCodes = new Set(); // PERMANENT DEDUPE (session-wide)
+
+// 🔊 Beep sound
+const beep = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=");
+
+// 📳 Vibration helper
+function vibrate(ms = 200) {
+  if ("vibrate" in navigator) {
+    navigator.vibrate(ms);
+  }
+}
+
+// 🎯 Camera (back camera on mobile)
+navigator.mediaDevices.getUserMedia({
+  video: { facingMode: { ideal: "environment" } }
+})
+.then(stream => video.srcObject = stream)
+.catch(() => status.innerText = "❌ Camera access denied");
+
+// 🔁 Main scanning loop
+function scan() {
+  if (!scanningLocked && video.readyState === video.HAVE_ENOUGH_DATA) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const qr = jsQR(imageData.data, canvas.width, canvas.height);
+
+    if (qr) {
+      if (scannedQRCodes.has(qr.data)) {
+        status.innerText = "📵 QR Already Used";
+        vibrate(100);
+        scanningLocked = true;
+        setTimeout(() => scanningLocked = false, 1500);
+      } else {
+        processQR(qr.data);
+      }
+    }
+  }
+  requestAnimationFrame(scan);
+}
+
+// 🧠 Process QR
+function processQR(data) {
+  scanningLocked = true;
+  scannedQRCodes.add(data); // 🔒 permanently block this QR
+
+  const parts = data.split("|");
+  if (parts.length !== 3) {
+    status.innerText = "⚠️ Invalid QR Code";
+    resetScanner();
+    return;
+  }
+
+  const [idNumber, firstName, lastName] = parts;
+  status.innerText = "Processing...";
+
+  fetch("https://script.google.com/macros/s/AKfycbwrzOWPEnGWoHOGE_Kn2SV8vw_vnibYZSirdYZ0d9HFXZNICiMEBDaWyWMoMD3NhKcK/exec", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      idNumber,
+      firstName,
+      lastName,
+      version: Number(document.getElementById("version").value)
+    })
+  })
+  .then(res => res.json())
+  .then(r => {
+    if (r.status === "duplicate") {
+      status.innerText = "❌ Duplicate Entry";
+    } else {
+      status.innerText = "✅ Attendance Recorded";
+      beep.play();
+      vibrate(300);
+    }
+  })
+  .catch(() => {
+    status.innerText = "⚠️ Network Error";
+  })
+  .finally(() => {
+    resetScanner();
+  });
+}
+
+// 🔓 Cooldown reset
+function resetScanner() {
+  setTimeout(() => {
+    status.innerText = "Ready for next scan";
+    scanningLocked = false;
+  }, 2000);
+}
+
+scan();
+</script>
+
+</body>
+</html>
